@@ -57,26 +57,35 @@ def get_schema(table):
     return run_query(sql)
 
 
+def is_nested_type(data_type):
+    return (
+        "ARRAY" in data_type
+        or "STRUCT" in data_type
+    )
+
+
 def get_column_stats(table):
 
-    columns = run_query(
-        f"""
-        SELECT *
-        FROM `{table}`
-        LIMIT 0
-        """
-    ).columns
+    schema = get_schema(table)
 
     select_parts = ["COUNT(*) AS total_rows"]
 
-    for col in columns:
+    for _, col_row in schema.iterrows():
 
-        select_parts.append(
-            f"COUNTIF({col} IS NULL) AS null__{col}"
+        col = col_row["column_name"]
+
+        expr = (
+            f"TO_JSON_STRING({col})"
+            if is_nested_type(col_row["data_type"])
+            else col
         )
 
         select_parts.append(
-            f"APPROX_COUNT_DISTINCT({col}) AS distinct__{col}"
+            f"COUNTIF({expr} IS NULL) AS null__{col}"
+        )
+
+        select_parts.append(
+            f"APPROX_COUNT_DISTINCT({expr}) AS distinct__{col}"
         )
 
     select_clause = ",\n        ".join(select_parts)
@@ -93,7 +102,7 @@ def get_column_stats(table):
 
     results = []
 
-    for col in columns:
+    for col in schema["column_name"]:
 
         null_rows = int(row[f"null__{col}"])
 
@@ -162,6 +171,19 @@ def get_value_diff(
     column_name
 ):
 
+    schema = get_schema(source_table)
+
+    data_type = schema.loc[
+        schema["column_name"] == column_name,
+        "data_type"
+    ].iloc[0]
+
+    cast = (
+        "TO_JSON_STRING({alias}.{col})"
+        if is_nested_type(data_type)
+        else "CAST({alias}.{col} AS STRING)"
+    )
+
     join_clause = " AND ".join(
         [
             f"s.{k}=t.{k}"
@@ -176,25 +198,28 @@ def get_value_diff(
         ]
     )
 
+    source_value = cast.format(alias="s", col=column_name)
+    target_value = cast.format(alias="t", col=column_name)
+
     sql = f"""
     SELECT
         {key_select},
         '{column_name}' AS column_name,
-        CAST(s.{column_name} AS STRING)
+        {source_value}
             AS source_value,
-        CAST(t.{column_name} AS STRING)
+        {target_value}
             AS target_value
     FROM `{source_table}` s
     INNER JOIN `{target_table}` t
         ON {join_clause}
     WHERE
         COALESCE(
-            CAST(s.{column_name} AS STRING),
+            {source_value},
             '__NULL__'
         )
         !=
         COALESCE(
-            CAST(t.{column_name} AS STRING),
+            {target_value},
             '__NULL__'
         )
     LIMIT 10000
@@ -217,6 +242,13 @@ def build_value_diff(
         & set(target_schema["column_name"])
     )
 
+    types_by_column = dict(
+        zip(
+            source_schema["column_name"],
+            source_schema["data_type"]
+        )
+    )
+
     columns = [
         c
         for c in source_schema["column_name"]
@@ -235,12 +267,21 @@ def build_value_diff(
 
     for col in columns:
 
+        cast = (
+            "TO_JSON_STRING({alias}.{col})"
+            if is_nested_type(types_by_column[col])
+            else "CAST({alias}.{col} AS STRING)"
+        )
+
+        source_value = cast.format(alias="s", col=col)
+        target_value = cast.format(alias="t", col=col)
+
         diff_rows.append(
             f"""
             STRUCT(
                 '{col}' AS column_name,
-                CAST(s.{col} AS STRING) AS source_value,
-                CAST(t.{col} AS STRING) AS target_value
+                {source_value} AS source_value,
+                {target_value} AS target_value
             )
             """
         )
