@@ -1,4 +1,6 @@
+import re
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import typer
@@ -26,18 +28,52 @@ from dataform_runner import (
 
 app = typer.Typer()
 
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def parse_keys(keys: str):
+
+    key_list = [
+        x.strip()
+        for x in keys.split(",")
+        if x.strip()
+    ]
+
+    if not key_list:
+        raise typer.BadParameter(
+            "At least one key column is required"
+        )
+
+    for k in key_list:
+        if not IDENTIFIER_RE.match(k):
+            raise typer.BadParameter(
+                f"Invalid key column name: {k!r}"
+            )
+
+    return key_list
+
+
+def split_table(table: str):
+
+    parts = table.split(".")
+
+    if len(parts) != 3:
+        raise typer.BadParameter(
+            "Table must be fully qualified as "
+            f"project.dataset.table, got: {table!r}"
+        )
+
+    return parts
+
 
 def run_compare(
     source_table: str,
     target_table: str,
     keys: str,
-    report_name: str = None
+    report_name: Optional[str] = None
 ):
 
-    key_list = [
-        x.strip()
-        for x in keys.split(",")
-    ]
+    key_list = parse_keys(keys)
 
     print(f"Source : {source_table}")
     print(f"Target : {target_table}")
@@ -190,7 +226,7 @@ def regression_test(
     keep_snapshot: bool = typer.Option(False)
 ):
 
-    project, dataset, table_name = table.split(".")
+    project, dataset, table_name = split_table(table)
 
     v2_test_table = (
         f"{project}.{dataset}.{table_name}_v2_test"
@@ -209,31 +245,31 @@ def regression_test(
         backup_table
     )
 
-    if hours > 0:
-
-        baseline_table = (
-            f"{project}.{dataset}.{table_name}_baseline"
-        )
-
-        print(
-            f"Creating time travel baseline snapshot ({hours}h)..."
-        )
-
-        create_snapshot_time_travel(
-            table,
-            baseline_table,
-            hours
-        )
-
-    else:
-
-        print(
-            "Current snapshot used as baseline"
-        )
-
-        baseline_table = backup_table
-
     try:
+
+        if hours > 0:
+
+            baseline_table = (
+                f"{project}.{dataset}.{table_name}_baseline"
+            )
+
+            print(
+                f"Creating time travel baseline snapshot ({hours}h)..."
+            )
+
+            create_snapshot_time_travel(
+                table,
+                baseline_table,
+                hours
+            )
+
+        else:
+
+            print(
+                "Current snapshot used as baseline"
+            )
+
+            baseline_table = backup_table
 
         print(
             f"Running Dataform action {table_name}"

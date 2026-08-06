@@ -67,32 +67,48 @@ def get_column_stats(table):
         """
     ).columns
 
+    select_parts = ["COUNT(*) AS total_rows"]
+
+    for col in columns:
+
+        select_parts.append(
+            f"COUNTIF({col} IS NULL) AS null__{col}"
+        )
+
+        select_parts.append(
+            f"APPROX_COUNT_DISTINCT({col}) AS distinct__{col}"
+        )
+
+    select_clause = ",\n        ".join(select_parts)
+
+    sql = f"""
+    SELECT
+        {select_clause}
+    FROM `{table}`
+    """
+
+    row = run_query(sql).iloc[0]
+
+    total_rows = int(row["total_rows"])
+
     results = []
 
     for col in columns:
 
-        sql = f"""
-        SELECT
-            '{col}' AS column_name,
-            COUNT(*) AS total_rows,
-            COUNTIF({col} IS NULL) AS null_rows,
-            ROUND(
-                COUNTIF({col} IS NULL)
-                * 100
-                / COUNT(*),
-                4
-            ) AS null_percent,
-            APPROX_COUNT_DISTINCT({col})
-                AS distinct_values
-        FROM `{table}`
-        """
+        null_rows = int(row[f"null__{col}"])
 
-        results.append(run_query(sql))
+        results.append({
+            "column_name": col,
+            "total_rows": total_rows,
+            "null_rows": null_rows,
+            "null_percent":
+                round(null_rows * 100 / total_rows, 4)
+                if total_rows
+                else None,
+            "distinct_values": int(row[f"distinct__{col}"])
+        })
 
-    return pd.concat(
-        results,
-        ignore_index=True
-    )
+    return pd.DataFrame(results)
 
 
 def get_missing_keys(
@@ -193,12 +209,18 @@ def build_value_diff(
     keys
 ):
 
-    schema = get_schema(source_table)
+    source_schema = get_schema(source_table)
+    target_schema = get_schema(target_table)
+
+    common_columns = (
+        set(source_schema["column_name"])
+        & set(target_schema["column_name"])
+    )
 
     columns = [
         c
-        for c in schema["column_name"]
-        if c not in keys
+        for c in source_schema["column_name"]
+        if c in common_columns and c not in keys
     ]
 
     join_clause = " AND ".join(
